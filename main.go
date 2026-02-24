@@ -6,6 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/go-git/go-git/v5/plumbing/format/gitignore"
 )
 
 // Return values
@@ -26,11 +29,12 @@ type Applier interface {
 
 // TagContext keeps context info for Applier
 type TagContext struct {
-	excludeList   []string
-	templatePath  string
-	templateFiles TemplateFiles
-	dryRun        bool
-	outfileList   []string
+	excludeList    []string
+	excludeMatcher gitignore.Matcher
+	templatePath   string
+	templateFiles  TemplateFiles
+	dryRun         bool
+	outfileList    []string
 }
 
 // TemplateFiles stores template of header
@@ -44,6 +48,7 @@ type TemplateFiles struct {
 func main() {
 	ppath := flag.String("path", ".", "project path")
 	excludes := flag.String("excludes", "vendor", "exclude folders")
+	useGitignore := flag.Bool("gitignore", false, "read ignores from .gitignore")
 	tpath := flag.String("t", "./template", "template files path")
 	dryRun := flag.Bool("check", false, "check files missing header")
 	verbose := flag.Bool("v", false, "verbose output")
@@ -83,6 +88,17 @@ func main() {
 
 	excludeList := strings.Split(*excludes, " ")
 
+	var excludeMatcher gitignore.Matcher
+	if *useGitignore {
+		fs := osfs.New(*ppath, osfs.WithBoundOS())
+		patterns, err := gitignore.ReadPatterns(fs, []string{})
+		if err != nil {
+			fmt.Printf("Error reading gitignore, not processing: %v\n", err)
+		} else {
+			excludeMatcher = gitignore.NewMatcher(patterns)
+		}
+	}
+
 	templateFiles := TemplateFiles{
 		mTemplateFile:  makeTFile,
 		shTemplateFile: bashTFile,
@@ -90,10 +106,11 @@ func main() {
 		dTemplateFile:  dTFile}
 
 	t := TagContext{
-		excludeList:   excludeList,
-		templateFiles: templateFiles,
-		templatePath:  *tpath,
-		dryRun:        *dryRun}
+		excludeList:    excludeList,
+		excludeMatcher: excludeMatcher,
+		templateFiles:  templateFiles,
+		templatePath:   *tpath,
+		dryRun:         *dryRun}
 
 	if err = filepath.Walk(*ppath, t.tagFiles); err != nil {
 		panic(err)
@@ -124,6 +141,16 @@ func (t *TagContext) tagFiles(path string, f os.FileInfo, err error) error {
 
 	if (f.Name() == ".git" || f.Name() == ".svn" || f.Name() == "..") && f.IsDir() {
 		return filepath.SkipDir
+	}
+
+	if t.excludeMatcher != nil {
+		pathParts := strings.FieldsFunc(path, func(r rune) bool { return r == os.PathSeparator })
+		if t.excludeMatcher.Match(pathParts, f.IsDir()) {
+			if f.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 	}
 
 	if f.IsDir() {
