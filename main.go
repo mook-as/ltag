@@ -27,9 +27,14 @@ type Applier interface {
 	ApplyHeader(path string, t *TagContext) error
 }
 
+type Exclude struct {
+	isPattern bool
+	exclude   string
+}
+
 // TagContext keeps context info for Applier
 type TagContext struct {
-	excludeList    []string
+	excludeList    []Exclude
 	excludeMatcher gitignore.Matcher
 	templatePath   string
 	templateFiles  TemplateFiles
@@ -86,7 +91,13 @@ func main() {
 		defer makeTFile.Close()
 	}
 
-	excludeList := strings.Split(*excludes, " ")
+	var excludeList []Exclude
+	for _, exclude := range strings.Split(*excludes, " ") {
+		excludeList = append(excludeList, Exclude{
+			isPattern: strings.ContainsAny(exclude, "?*[/\\"),
+			exclude:   exclude,
+		})
+	}
 
 	var excludeMatcher gitignore.Matcher
 	if *useGitignore {
@@ -153,11 +164,16 @@ func (t *TagContext) tagFiles(path string, f os.FileInfo, err error) error {
 		}
 	}
 
-	if f.IsDir() {
-		for _, exclude := range t.excludeList {
-			if f.Name() == exclude {
-				return filepath.SkipDir
+	for _, exclude := range t.excludeList {
+		if exclude.isPattern {
+			if ok, _ := filepath.Match(exclude.exclude, path); ok {
+				if f.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
 			}
+		} else if f.IsDir() && f.Name() == exclude.exclude {
+			return filepath.SkipDir
 		}
 	}
 
